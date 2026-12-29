@@ -1,0 +1,6 @@
+{
+  "name": "Meridian Ops",
+  "description": "Separate role-secured CEO administrator console and Employee staff workspace with restricted registration, Firebase authentication, task reviews, and shared product and document hubs.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

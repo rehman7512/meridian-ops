@@ -1,0 +1,416 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // Reusable Hardened Helpers
+    // ------------------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isAuthorizedCeoEmail() {
+      return isSignedIn()
+        && request.auth.token.email == 'arehman032003@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function isCeo() {
+      return isSignedIn() && (
+        isAuthorizedCeoEmail()
+        || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isActiveEmployee() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/employees/$(request.auth.uid))
+        && get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.role == 'employee'
+        && get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.status == 'active';
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidStringArray(arr, maxSize) {
+      return arr is list
+        && arr.size() <= maxSize
+        && (arr.size() == 0 || arr[0] is string);
+    }
+
+    function isValidAttachmentArray(arr, maxSize) {
+      return arr is list
+        && arr.size() <= maxSize
+        && (arr.size() == 0 || (arr[0] is map && arr[0].keys().hasOnly(['name', 'url', 'type'])));
+    }
+
+    // ------------------------------------------------------------------
+    // Entity Validation Blueprints
+    // ------------------------------------------------------------------
+    function isValidAdminProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'fullName', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'fullName', 'role', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 180
+        && data.email == 'arehman032003@gmail.com'
+        && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120
+        && data.role == 'ceo'
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmployee(data) {
+      return data.keys().hasAll([
+          'uid', 'employeeId', 'fullName', 'email', 'department', 'designation',
+          'contactNumber', 'role', 'status', 'inviteMethod', 'createdBy',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'employeeId', 'fullName', 'email', 'department', 'designation',
+          'contactNumber', 'emergencyContact', 'address', 'bio', 'avatarUrl',
+          'role', 'status', 'inviteMethod', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.employeeId is string && data.employeeId.size() >= 2 && data.employeeId.size() <= 40
+        && data.employeeId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 180
+        && data.department is string && data.department.size() >= 1 && data.department.size() <= 80
+        && data.designation is string && data.designation.size() >= 1 && data.designation.size() <= 80
+        && data.contactNumber is string && data.contactNumber.size() <= 40
+        && isOptionalString(data, 'emergencyContact', 120)
+        && isOptionalString(data, 'address', 240)
+        && isOptionalString(data, 'bio', 500)
+        && isOptionalString(data, 'avatarUrl', 500)
+        && data.role == 'employee'
+        && data.status in ['active', 'inactive']
+        && data.inviteMethod in ['password', 'invite_email']
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProduct(data) {
+      return data.keys().hasAll([
+          'name', 'sku', 'category', 'price', 'unit', 'description',
+          'imageUrl', 'visibility', 'sharedWithIds', 'status',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'name', 'sku', 'category', 'price', 'unit', 'description',
+          'imageUrl', 'visibility', 'sharedWithIds', 'status',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.sku is string && data.sku.size() >= 2 && data.sku.size() <= 60
+        && data.sku.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && data.price is number && data.price >= 0 && data.price <= 100000000
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 40
+        && data.description is string && data.description.size() <= 2000
+        && data.imageUrl is string && data.imageUrl.size() <= 500
+        && data.visibility in ['all', 'selected']
+        && isValidStringArray(data.sharedWithIds, 50)
+        && data.status in ['active', 'archived']
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDocument(data) {
+      return data.keys().hasAll([
+          'title', 'category', 'description', 'fileUrl', 'fileName', 'fileType',
+          'visibility', 'sharedWithIds', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'title', 'category', 'description', 'fileUrl', 'fileName', 'fileType',
+          'visibility', 'sharedWithIds', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 160
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && data.description is string && data.description.size() <= 2000
+        && data.fileUrl is string && data.fileUrl.size() >= 1 && data.fileUrl.size() <= 600
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 200
+        && data.fileType is string && data.fileType.size() >= 1 && data.fileType.size() <= 80
+        && data.visibility in ['all', 'selected']
+        && isValidStringArray(data.sharedWithIds, 50)
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTask(data) {
+      return data.keys().hasAll([
+          'title', 'description', 'priority', 'status', 'assigneeId',
+          'assigneeName', 'assigneeEmployeeId', 'dueDate', 'productId',
+          'productName', 'referenceUrl', 'submissionReport', 'submissionLinks',
+          'submissionAttachments', 'ceoFeedback', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'title', 'description', 'priority', 'status', 'assigneeId',
+          'assigneeName', 'assigneeEmployeeId', 'dueDate', 'productId',
+          'productName', 'referenceUrl', 'submissionReport', 'submissionLinks',
+          'submissionAttachments', 'submittedAt', 'ceoFeedback', 'reviewedAt',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 160
+        && data.description is string && data.description.size() <= 2500
+        && data.priority in ['low', 'medium', 'high', 'urgent']
+        && data.status in ['assigned', 'in_progress', 'submitted', 'approved', 'rejected']
+        && isValidId(data.assigneeId)
+        && data.assigneeName is string && data.assigneeName.size() >= 1 && data.assigneeName.size() <= 120
+        && data.assigneeEmployeeId is string && data.assigneeEmployeeId.size() >= 1 && data.assigneeEmployeeId.size() <= 40
+        && data.dueDate is string && data.dueDate.size() <= 32
+        && data.productId is string && data.productId.size() <= 128
+        && data.productName is string && data.productName.size() <= 120
+        && data.referenceUrl is string && data.referenceUrl.size() <= 500
+        && data.submissionReport is string && data.submissionReport.size() <= 4000
+        && isValidStringArray(data.submissionLinks, 10)
+        && isValidAttachmentArray(data.submissionAttachments, 10)
+        && (!('submittedAt' in data) || data.submittedAt == null || data.submittedAt is timestamp)
+        && data.ceoFeedback is string && data.ceoFeedback.size() <= 2000
+        && (!('reviewedAt' in data) || data.reviewedAt == null || data.reviewedAt is timestamp)
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSettings(data) {
+      return data.keys().hasAll(['companyName', 'authorizedCeoEmail', 'departments', 'updatedAt'])
+        && data.keys().hasOnly(['companyName', 'authorizedCeoEmail', 'departments', 'updatedAt'])
+        && data.companyName is string && data.companyName.size() >= 2 && data.companyName.size() <= 120
+        && data.authorizedCeoEmail is string && data.authorizedCeoEmail.size() >= 5 && data.authorizedCeoEmail.size() <= 180
+        && isValidStringArray(data.departments, 30)
+        && data.updatedAt is timestamp;
+    }
+
+    // ------------------------------------------------------------------
+    // /admins/{uid} — Single Authorized CEO Record
+    // ------------------------------------------------------------------
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && isSignedIn() && (request.auth.uid == uid || isCeo());
+      allow list: if isCeo();
+      allow create: if isValidId(uid)
+        && isAuthorizedCeoEmail()
+        && request.auth.uid == uid
+        && isValidAdminProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(uid)
+        && isCeo()
+        && request.auth.uid == uid
+        && isValidAdminProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().role == existing().role
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // /employees/{uid} — Strict PII Isolation & CEO-Only Provisioning
+    // ------------------------------------------------------------------
+    match /employees/{uid} {
+      allow get: if isValidId(uid) && isSignedIn() && (isCeo() || request.auth.uid == uid);
+      allow list: if isCeo();
+      allow create: if isValidId(uid)
+        && isCeo()
+        && isValidEmployee(incoming())
+        && incoming().uid == uid
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(uid)
+        && isSignedIn()
+        && isValidEmployee(incoming())
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().role == existing().role
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Tier 1: CEO can update employee directory fields and account status
+          (isCeo() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'employeeId', 'fullName', 'department', 'designation',
+            'contactNumber', 'emergencyContact', 'address', 'bio',
+            'avatarUrl', 'status', 'updatedAt'
+          ]))
+          ||
+          // Tier 2: Active employee owner can update ONLY permitted personal fields
+          (request.auth.uid == uid
+            && existing().status == 'active'
+            && incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'contactNumber', 'emergencyContact', 'address', 'bio',
+              'avatarUrl', 'updatedAt'
+            ]))
+        );
+      allow delete: if isValidId(uid) && isCeo();
+    }
+
+    // ------------------------------------------------------------------
+    // /products/{productId} — CEO-Managed Shared Products
+    // ------------------------------------------------------------------
+    match /products/{productId} {
+      allow get: if isValidId(productId) && isSignedIn() && (
+        isCeo()
+        || (isActiveEmployee() && (
+          existing().visibility == 'all'
+          || request.auth.uid in existing().sharedWithIds
+        ))
+      );
+      allow list: if isCeo() || (
+        isActiveEmployee() && (
+          resource.data.visibility == 'all'
+          || request.auth.uid in resource.data.sharedWithIds
+        )
+      );
+      allow create: if isValidId(productId)
+        && isCeo()
+        && isValidProduct(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(productId)
+        && isCeo()
+        && isValidProduct(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'sku', 'category', 'price', 'unit', 'description',
+          'imageUrl', 'visibility', 'sharedWithIds', 'status', 'updatedAt'
+        ]);
+      allow delete: if isValidId(productId) && isCeo();
+    }
+
+    // ------------------------------------------------------------------
+    // /documents/{documentId} — CEO-Managed Shared Documents
+    // ------------------------------------------------------------------
+    match /documents/{documentId} {
+      allow get: if isValidId(documentId) && isSignedIn() && (
+        isCeo()
+        || (isActiveEmployee() && (
+          existing().visibility == 'all'
+          || request.auth.uid in existing().sharedWithIds
+        ))
+      );
+      allow list: if isCeo() || (
+        isActiveEmployee() && (
+          resource.data.visibility == 'all'
+          || request.auth.uid in resource.data.sharedWithIds
+        )
+      );
+      allow create: if isValidId(documentId)
+        && isCeo()
+        && isValidDocument(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(documentId)
+        && isCeo()
+        && isValidDocument(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'category', 'description', 'fileUrl', 'fileName',
+          'fileType', 'visibility', 'sharedWithIds', 'updatedAt'
+        ]);
+      allow delete: if isValidId(documentId) && isCeo();
+    }
+
+    // ------------------------------------------------------------------
+    // /tasks/{taskId} — Assigned Tasks, Submissions & CEO Reviews
+    // ------------------------------------------------------------------
+    match /tasks/{taskId} {
+      allow get: if isValidId(taskId) && isSignedIn() && (
+        isCeo()
+        || (isActiveEmployee() && existing().assigneeId == request.auth.uid)
+      );
+      allow list: if isCeo() || (
+        isActiveEmployee() && resource.data.assigneeId == request.auth.uid
+      );
+      allow create: if isValidId(taskId)
+        && isCeo()
+        && isValidTask(incoming())
+        && exists(/databases/$(database)/documents/employees/$(incoming().assigneeId))
+        && incoming().createdBy == request.auth.uid
+        && incoming().status == 'assigned'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(taskId)
+        && isSignedIn()
+        && isValidTask(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().assigneeId == existing().assigneeId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Tier 1: CEO can edit task fields, review submissions, approve or reject
+          (isCeo() && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'description', 'priority', 'status', 'dueDate',
+              'productId', 'productName', 'referenceUrl', 'ceoFeedback',
+              'reviewedAt', 'updatedAt'
+            ])
+          ))
+          ||
+          // Tier 2: Assigned active employee can submit work ONLY before terminal 'approved' state
+          (isActiveEmployee()
+            && existing().assigneeId == request.auth.uid
+            && existing().status != 'approved'
+            && incoming().status in ['in_progress', 'submitted']
+            && incoming().ceoFeedback == existing().ceoFeedback
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'submissionReport', 'submissionLinks',
+              'submissionAttachments', 'submittedAt', 'updatedAt'
+            ]))
+        );
+      allow delete: if isValidId(taskId) && isCeo();
+    }
+
+    // ------------------------------------------------------------------
+    // /settings/{settingId} — Organization Metadata
+    // ------------------------------------------------------------------
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && isSignedIn() && (isCeo() || isActiveEmployee());
+      allow list: if false;
+      allow create: if isValidId(settingId)
+        && isCeo()
+        && isValidSettings(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(settingId)
+        && isCeo()
+        && isValidSettings(incoming())
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'companyName', 'authorizedCeoEmail', 'departments', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+  }
+}
